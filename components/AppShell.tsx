@@ -2,29 +2,45 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useSwitchChain } from "wagmi";
+import { useAppState } from "./AppState";
+import { BrandMark } from "./BrandMark";
+import { Footer } from "./Footer";
 import { WalletButton } from "./WalletButton";
-import { AttributionInspector } from "./AttributionInspector";
-import { contractAddress } from "@/lib/chains";
+import {
+  BASE_MAINNET_CHAIN_ID,
+  BASE_SEPOLIA_CHAIN_ID,
+  networkName,
+  type SupportedChainId,
+} from "@/lib/chains";
 
 const NAV = [
   { href: "/", label: "Create" },
-  { href: "/pay", label: "Pay" },
-  { href: "/x402", label: "x402" },
-  { href: "/grants", label: "Grants" },
+  { href: "/dashboard", label: "Dashboard" },
+  { href: "/x402", label: "x402 API" },
+  { href: "/grants", label: "Metrics" },
 ];
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
-  const liveContract = Boolean(contractAddress());
+  const { chainId, setChainId, previewMode, setPreviewMode, liveContract } = useAppState();
+  const { switchChain } = useSwitchChain();
+
+  function onNetworkChange(next: SupportedChainId) {
+    setChainId(next);
+    try {
+      switchChain({ chainId: next });
+    } catch {
+      // Wallet may be disconnected; the app network still updates.
+    }
+  }
 
   return (
     <div className="min-h-screen overflow-x-hidden">
-      <header className="sticky top-0 z-30 border-b border-line bg-white/90 backdrop-blur">
+      <header className="no-print sticky top-0 z-30 border-b border-line bg-white/90 backdrop-blur">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-3 sm:px-6">
           <Link href="/" className="flex items-center gap-3">
-            <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-cobalt text-sm font-semibold text-white">
-              CS
-            </span>
+            <BrandMark />
             <span>
               <span className="block text-sm font-semibold tracking-tight">ClearSplit</span>
               <span className="block text-xs text-muted">USDC invoices on Base</span>
@@ -37,7 +53,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 <Link
                   key={item.href}
                   href={item.href}
-                  className={`rounded-lg px-3 py-2 text-sm ${
+                  className={`rounded-lg px-3 py-2 text-sm transition-colors ${
                     active ? "bg-cobalt-soft text-cobalt" : "text-muted hover:text-ink"
                   }`}
                 >
@@ -46,21 +62,42 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               );
             })}
           </nav>
-          <WalletButton />
+          <div className="flex items-center gap-2">
+            <select
+              className="hidden px-2 py-2 text-xs sm:block"
+              value={chainId}
+              aria-label="Settlement network"
+              onChange={(event) => onNetworkChange(Number(event.target.value) as SupportedChainId)}
+            >
+              <option value={BASE_SEPOLIA_CHAIN_ID}>Base Sepolia</option>
+              <option value={BASE_MAINNET_CHAIN_ID}>Base Mainnet</option>
+            </select>
+            <WalletButton />
+          </div>
         </div>
         <div className="border-t border-line bg-canvas px-4 py-2 text-xs text-muted sm:px-6">
-          <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-4 gap-y-1">
-            <span>Base Sepolia · chain 84532</span>
-            <span>{liveContract ? "Live contract configured" : "Interactive Demo / Sandbox Mode available"}</span>
-            <span>Non-custodial USDC settlement</span>
+          <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-x-4 gap-y-2">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+              <span>
+                {networkName(chainId)} · chain {chainId}
+              </span>
+              <span>{liveContract ? "Live contract configured" : "Share links work without a deployed contract"}</span>
+              <span>Non-custodial USDC settlement</span>
+            </div>
+            <label className="inline-flex items-center gap-2 font-medium text-ink">
+              <input
+                type="checkbox"
+                checked={previewMode}
+                onChange={(event) => setPreviewMode(event.target.checked)}
+              />
+              Preview / Test Mode
+            </label>
           </div>
         </div>
       </header>
-      <main className="mx-auto min-w-0 max-w-6xl px-4 py-8 sm:px-6">{children}</main>
-      <div className="mx-auto min-w-0 max-w-6xl px-4 pb-24 sm:px-6 md:pb-10">
-        <AttributionInspector />
-      </div>
-      <nav className="fixed inset-x-0 bottom-0 z-30 border-t border-line bg-white md:hidden">
+      <main className="mx-auto min-w-0 max-w-6xl px-4 py-8 pb-24 sm:px-6 md:pb-8">{children}</main>
+      <Footer />
+      <nav className="no-print fixed inset-x-0 bottom-0 z-30 border-t border-line bg-white md:hidden">
         <div className="grid grid-cols-4">
           {NAV.map((item) => {
             const active = item.href === "/" ? pathname === "/" : pathname.startsWith(item.href);

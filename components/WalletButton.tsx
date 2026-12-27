@@ -2,7 +2,8 @@
 
 import { useEffect, useState } from "react";
 import { useAccount, useConnect, useDisconnect, useSwitchChain } from "wagmi";
-import { BASE_SEPOLIA_CHAIN_ID } from "@/lib/chains";
+import { useAppState } from "@/components/AppState";
+import { networkName } from "@/lib/chains";
 import { shortAddress } from "@/lib/format";
 
 export function WalletButton() {
@@ -11,6 +12,7 @@ export function WalletButton() {
   const { connectors, connect, isPending } = useConnect();
   const { disconnect } = useDisconnect();
   const { switchChain } = useSwitchChain();
+  const { chainId: selectedChainId } = useAppState();
   const [open, setOpen] = useState(false);
 
   useEffect(() => setMounted(true), []);
@@ -20,15 +22,12 @@ export function WalletButton() {
   }
 
   if (isConnected && address) {
-    const wrongChain = chainId !== BASE_SEPOLIA_CHAIN_ID;
+    const wrongChain = chainId !== selectedChainId;
     return (
       <div className="flex items-center gap-2">
         {wrongChain ? (
-          <button
-            className="btn-primary px-3 py-2 text-sm"
-            onClick={() => switchChain({ chainId: BASE_SEPOLIA_CHAIN_ID })}
-          >
-            Switch to Base Sepolia
+          <button className="btn-primary px-3 py-2 text-sm" onClick={() => switchChain({ chainId: selectedChainId })}>
+            Switch to {networkName(selectedChainId)}
           </button>
         ) : null}
         <button className="btn-secondary px-3 py-2 text-sm tabular" onClick={() => disconnect()}>
@@ -50,7 +49,7 @@ export function WalletButton() {
               key={connector.uid}
               className="block w-full rounded-lg px-3 py-2 text-left text-sm hover:bg-canvas"
               onClick={() => {
-                connect({ connector, chainId: BASE_SEPOLIA_CHAIN_ID });
+                connect({ connector, chainId: selectedChainId });
                 setOpen(false);
               }}
             >

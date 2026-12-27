@@ -1,12 +1,12 @@
 import { createConfig, http } from "wagmi";
-import { baseSepolia } from "wagmi/chains";
+import { base, baseSepolia } from "wagmi/chains";
 import { baseAccount } from "wagmi/connectors/baseAccount";
 import { coinbaseWallet } from "wagmi/connectors/coinbaseWallet";
 import { injected } from "wagmi/connectors/injected";
-import { BASE_SEPOLIA_RPC } from "./chains";
+import { BASE_MAINNET_RPC, BASE_SEPOLIA_RPC } from "./chains";
 
 export const wagmiConfig = createConfig({
-  chains: [baseSepolia],
+  chains: [baseSepolia, base],
   connectors: [
     injected({ shimDisconnect: true }),
     coinbaseWallet({
@@ -19,6 +19,7 @@ export const wagmiConfig = createConfig({
   ],
   transports: {
     [baseSepolia.id]: http(BASE_SEPOLIA_RPC),
+    [base.id]: http(BASE_MAINNET_RPC),
   },
   ssr: true,
 });

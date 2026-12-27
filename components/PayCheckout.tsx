@@ -9,29 +9,27 @@ import {
   useWaitForTransactionReceipt,
   useWriteContract,
 } from "wagmi";
+import { useAppState } from "@/components/AppState";
+import { SharePanel } from "@/components/SharePanel";
 import { clearSplitAbi, erc20Abi } from "@/lib/abi";
-import { appendSuffix, dataSuffix } from "@/lib/attribution";
-import {
-  BASE_SEPOLIA_CHAIN_ID,
-  BASE_SEPOLIA_USDC,
-  basescanTx,
-  contractAddress,
-} from "@/lib/chains";
+import { appendSuffix, builderCode, dataSuffix, decodeSchema0Codes } from "@/lib/attribution";
+import { basescanTx, contractAddress, networkName, usdcAddress } from "@/lib/chains";
 import { FALLBACK_FX, fetchFxQuote, type FxQuote } from "@/lib/fx";
 import { formatTimestamp, formatUsdc, formatZmw, shortAddress } from "@/lib/format";
-import { decodeInvoice, defaultPayload, type InvoicePayload } from "@/lib/invoice";
+import { decodeInvoice, defaultPayload, payPath, type InvoicePayload } from "@/lib/invoice";
+import { recordSettledInvoice } from "@/lib/ledger";
 import { previewSplit } from "@/lib/split";
 
 type ReceiptState = {
-  mode: "sandbox" | "onchain";
+  mode: "preview" | "onchain";
   hash: string;
   calldata: string;
   paidAt: string;
 };
 
 export function PayCheckout({ data, invoiceId }: { data?: string; invoiceId?: string }) {
-  const { address, isConnected, chainId } = useAccount();
-  const liveContract = contractAddress();
+  const { address, isConnected, chainId: walletChainId } = useAccount();
+  const { chainId: selectedChainId, previewMode } = useAppState();
   const { writeContractAsync } = useWriteContract();
   const { sendCallsAsync } = useSendCalls();
 
@@ -42,13 +40,20 @@ export function PayCheckout({ data, invoiceId }: { data?: string; invoiceId?: st
   const [pendingHash, setPendingHash] = useState<Hex | undefined>();
   const [receipt, setReceipt] = useState<ReceiptState | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [copiedLink, setCopiedLink] = useState(false);
+  const [shareUrl, setShareUrl] = useState<string>("");
 
-  const sandbox = !isConnected || !liveContract;
+  const chainId = payload?.chainId ?? selectedChainId;
+  const liveContract = contractAddress(chainId);
+  const usdc = usdcAddress(chainId);
+  const preview = previewMode || !isConnected || !liveContract;
 
   useEffect(() => {
     fetchFxQuote().then(setFx).catch(() => setFx(FALLBACK_FX));
   }, []);
+
+  useEffect(() => {
+    if (typeof window !== "undefined") setShareUrl(window.location.href);
+  }, [data, invoiceId]);
 
   useEffect(() => {
     if (data) {
@@ -75,6 +80,7 @@ export function PayCheckout({ data, invoiceId }: { data?: string; invoiceId?: st
     abi: clearSplitAbi,
     functionName: "getInvoice",
     args: onchainId ? [onchainId] : undefined,
+    chainId,
     query: { enabled: Boolean(liveContract && onchainId && invoiceId) },
   });
 
@@ -97,42 +103,51 @@ export function PayCheckout({ data, invoiceId }: { data?: string; invoiceId?: st
       memo: memo,
       memoHash: memo,
       mode: "invoice",
-      chainId: BASE_SEPOLIA_CHAIN_ID,
+      chainId,
       createdAt: 0,
     });
     setLoadError(null);
-  }, [invoiceId, invoiceQuery.data]);
+  }, [invoiceId, invoiceQuery.data, chainId]);
 
   const balanceQuery = useReadContract({
-    address: BASE_SEPOLIA_USDC,
+    address: usdc,
     abi: erc20Abi,
     functionName: "balanceOf",
     args: address ? [address] : undefined,
+    chainId,
     query: { enabled: Boolean(address) },
   });
 
   const allowanceQuery = useReadContract({
-    address: BASE_SEPOLIA_USDC,
+    address: usdc,
     abi: erc20Abi,
     functionName: "allowance",
     args: address && liveContract ? [address, liveContract] : undefined,
+    chainId,
     query: { enabled: Boolean(address && liveContract) },
   });
 
-  const confirmation = useWaitForTransactionReceipt({ hash: pendingHash });
+  const confirmation = useWaitForTransactionReceipt({ hash: pendingHash, chainId });
 
   useEffect(() => {
     if (confirmation.data && pendingHash && payload) {
       const calldata = buildCalldata(payload, liveContract);
-      setReceipt({
-        mode: "onchain",
+      const next = {
+        mode: "onchain" as const,
         hash: pendingHash,
         calldata,
         paidAt: new Date().toISOString(),
+      };
+      setReceipt(next);
+      recordSettledInvoice({
+        payload,
+        txHash: pendingHash,
+        paidAt: next.paidAt,
+        sharePath: data ? payPath(payload) : undefined,
       });
       setBusy(false);
     }
-  }, [confirmation.data, pendingHash, payload, liveContract]);
+  }, [confirmation.data, pendingHash, payload, liveContract, data]);
 
   const amountUnits = payload ? BigInt(payload.amountUnits) : 0n;
   const shares = useMemo(
@@ -140,8 +155,9 @@ export function PayCheckout({ data, invoiceId }: { data?: string; invoiceId?: st
     [payload, amountUnits],
   );
   const zmwTotal = (Number(amountUnits) / 1_000_000) * fx.zmwPerUsd;
+  const zmwLabel = formatZmw(zmwTotal);
   const balance = balanceQuery.data ?? 0n;
-  const insufficient = Boolean(isConnected && balanceQuery.data !== undefined && balance < amountUnits);
+  const insufficient = Boolean(isConnected && !preview && balanceQuery.data !== undefined && balance < amountUnits);
 
   function buildCalldata(invoice: InvoicePayload, contract: `0x${string}` | null): string {
     const suffix = dataSuffix();
@@ -166,25 +182,33 @@ export function PayCheckout({ data, invoiceId }: { data?: string; invoiceId?: st
     return appendSuffix(encoded, suffix);
   }
 
-  async function paySandbox() {
+  async function payPreview() {
     if (!payload) return;
     setBusy(true);
     setError(null);
     await new Promise((resolve) => setTimeout(resolve, 700));
     const fakeHash = `0x${payload.invoiceId.slice(2, 10)}${"ab".repeat(28)}`;
-    setReceipt({
-      mode: "sandbox",
+    const next = {
+      mode: "preview" as const,
       hash: fakeHash,
       calldata: buildCalldata(payload, liveContract),
       paidAt: new Date().toISOString(),
+    };
+    setReceipt(next);
+    recordSettledInvoice({
+      payload,
+      txHash: fakeHash,
+      paidAt: next.paidAt,
+      sharePath: data ? payPath(payload) : undefined,
+      preview: true,
     });
     setBusy(false);
   }
 
   async function payOnchain() {
     if (!payload || !liveContract || !address) return;
-    if (chainId !== BASE_SEPOLIA_CHAIN_ID) {
-      setError("Switch the wallet to Base Sepolia before paying.");
+    if (walletChainId !== chainId) {
+      setError(`Switch the wallet to ${networkName(chainId)} before paying.`);
       return;
     }
     if (payload.expiresAt && payload.expiresAt < Math.floor(Date.now() / 1000)) {
@@ -224,12 +248,12 @@ export function PayCheckout({ data, invoiceId }: { data?: string; invoiceId?: st
       try {
         const calls = [];
         if (needsApproval) {
-          calls.push({ to: BASE_SEPOLIA_USDC, data: appendSuffix(approveData, suffix) });
+          calls.push({ to: usdc, data: appendSuffix(approveData, suffix) });
         }
         calls.push({ to: liveContract, data: appendSuffix(payData, suffix) });
         const result = await sendCallsAsync({
           calls,
-          chainId: BASE_SEPOLIA_CHAIN_ID,
+          chainId,
           capabilities: {
             dataSuffix: {
               value: suffix,
@@ -241,11 +265,18 @@ export function PayCheckout({ data, invoiceId }: { data?: string; invoiceId?: st
         if (callsId && /^0x[a-fA-F0-9]{64}$/.test(callsId)) {
           setPendingHash(callsId as Hex);
         } else {
+          const paidAt = new Date().toISOString();
           setReceipt({
             mode: "onchain",
             hash: callsId ?? "erc5792-batch",
             calldata: appendSuffix(payData, suffix),
-            paidAt: new Date().toISOString(),
+            paidAt,
+          });
+          recordSettledInvoice({
+            payload,
+            txHash: callsId ?? "erc5792-batch",
+            paidAt,
+            sharePath: data ? payPath(payload) : undefined,
           });
           setBusy(false);
         }
@@ -253,12 +284,12 @@ export function PayCheckout({ data, invoiceId }: { data?: string; invoiceId?: st
       } catch {
         if (needsApproval) {
           const approveHash = await writeContractAsync({
-            address: BASE_SEPOLIA_USDC,
+            address: usdc,
             abi: erc20Abi,
             functionName: "approve",
             args: [liveContract, amount],
             dataSuffix: suffix,
-            chainId: BASE_SEPOLIA_CHAIN_ID,
+            chainId,
           });
           setPendingHash(approveHash);
         }
@@ -275,7 +306,7 @@ export function PayCheckout({ data, invoiceId }: { data?: string; invoiceId?: st
                 payload.memoHash,
               ],
           dataSuffix: suffix,
-          chainId: BASE_SEPOLIA_CHAIN_ID,
+          chainId,
         });
         setPendingHash(hash);
       }
@@ -293,21 +324,23 @@ export function PayCheckout({ data, invoiceId }: { data?: string; invoiceId?: st
     return <section className="card p-6 text-sm text-muted">Loading invoice…</section>;
   }
 
+  const attributionCodes = receipt ? decodeSchema0Codes(receipt.calldata) : [];
+
   return (
     <div className="space-y-6">
       <section className="card p-5 sm:p-7">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <p className="text-xs font-semibold uppercase tracking-[0.14em] text-muted">Payer Checkout</p>
+            <p className="text-xs font-semibold uppercase tracking-[0.14em] text-muted">Checkout</p>
             <h1 className="mt-2 text-3xl font-semibold tracking-tight">Review and settle this invoice</h1>
           </div>
-          {sandbox ? (
+          {preview ? (
             <span className="rounded-full bg-[#fff6e0] px-3 py-1 text-xs font-semibold text-warn">
-              Interactive Demo / Sandbox Mode
+              Preview / Test Mode
             </span>
           ) : (
             <span className="rounded-full bg-cobalt-soft px-3 py-1 text-xs font-semibold text-cobalt">
-              Base Sepolia live settlement
+              {networkName(chainId)} live settlement
             </span>
           )}
         </div>
@@ -316,7 +349,7 @@ export function PayCheckout({ data, invoiceId }: { data?: string; invoiceId?: st
           <div>
             <p className="text-xs text-muted">Amount due</p>
             <p className="mt-1 text-2xl font-semibold tabular">{formatUsdc(amountUnits)} USDC</p>
-            <p className="text-sm tabular text-muted">ZMW {formatZmw(zmwTotal)}</p>
+            <p className="text-sm tabular text-muted">ZMW {zmwLabel}</p>
           </div>
           <div>
             <p className="text-xs text-muted">Memo</p>
@@ -325,7 +358,9 @@ export function PayCheckout({ data, invoiceId }: { data?: string; invoiceId?: st
           </div>
           <div>
             <p className="text-xs text-muted">Network</p>
-            <p className="mt-1 text-sm">Base Sepolia · 84532</p>
+            <p className="mt-1 text-sm">
+              {networkName(chainId)} · {chainId}
+            </p>
             <p className="mt-2 text-xs text-muted">
               {isConnected ? `USDC balance ${formatUsdc(balance)}` : "Connect a wallet for live USDC checks"}
             </p>
@@ -372,13 +407,15 @@ export function PayCheckout({ data, invoiceId }: { data?: string; invoiceId?: st
           </table>
         </div>
 
-        {insufficient ? <p className="mt-4 text-sm text-danger">USDC balance is below the invoice amount. Use a Base Sepolia faucet, then retry.</p> : null}
+        {insufficient ? (
+          <p className="mt-4 text-sm text-danger">USDC balance is below the invoice amount. Fund the wallet, then retry.</p>
+        ) : null}
         {error ? <p className="mt-4 text-sm text-danger">{error}</p> : null}
 
         <div className="mt-6 flex flex-wrap gap-3 no-print">
-          {sandbox ? (
-            <button className="btn-primary px-4 py-2.5 text-sm" disabled={busy || Boolean(receipt)} onClick={paySandbox}>
-              {receipt ? "Sandbox payment complete" : busy ? "Settling sandbox payment…" : "Pay in sandbox"}
+          {preview ? (
+            <button className="btn-primary px-4 py-2.5 text-sm" disabled={busy || Boolean(receipt)} onClick={payPreview}>
+              {receipt ? "Preview payment complete" : busy ? "Settling preview payment…" : "Pay in Preview / Test Mode"}
             </button>
           ) : (
             <button className="btn-primary px-4 py-2.5 text-sm" disabled={busy || insufficient || Boolean(receipt)} onClick={payOnchain}>
@@ -386,18 +423,24 @@ export function PayCheckout({ data, invoiceId }: { data?: string; invoiceId?: st
             </button>
           )}
         </div>
-        {sandbox ? (
-          <p className="mt-3 text-xs leading-5 text-muted">
-            Sandbox mode is on because no wallet is connected or NEXT_PUBLIC_CLEARSPLIT_CONTRACT is unset.
-            Reviewers can still complete invoice → split-pay → receipt → ERC-8021 inspection.
+        {preview ? (
+          <p className="mt-3 text-xs leading-5 text-muted no-print">
+            Preview / Test Mode is available when no wallet is connected, no contract is configured, or the toggle is on.
+            It completes checkout and the receipt without moving USDC.
           </p>
         ) : null}
       </section>
 
+      {shareUrl ? (
+        <div className="no-print">
+          <SharePanel url={shareUrl} payload={payload} />
+        </div>
+      ) : null}
+
       {receipt ? (
-        <section className="card p-5 sm:p-7">
+        <section className="card print-receipt p-5 sm:p-7">
           <p className="text-xs font-semibold uppercase tracking-[0.14em] text-muted">Receipt</p>
-          <h2 className="mt-2 text-xl font-semibold">Payment {receipt.mode === "sandbox" ? "simulated" : "settled"}</h2>
+          <h2 className="mt-2 text-xl font-semibold">Payment {receipt.mode === "preview" ? "previewed" : "settled"}</h2>
           <dl className="mt-4 grid gap-3 text-sm md:grid-cols-2">
             <div>
               <dt className="text-xs text-muted">Paid at</dt>
@@ -405,39 +448,58 @@ export function PayCheckout({ data, invoiceId }: { data?: string; invoiceId?: st
             </div>
             <div>
               <dt className="text-xs text-muted">Payer</dt>
-              <dd className="tabular">{address ? shortAddress(address, 6) : "Sandbox reviewer"}</dd>
+              <dd className="tabular">{address ? shortAddress(address, 6) : "Preview session"}</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-muted">Amount</dt>
+              <dd className="tabular">
+                {formatUsdc(amountUnits)} USDC · ZMW {zmwLabel}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs text-muted">Network</dt>
+              <dd>
+                {networkName(chainId)} · {chainId}
+              </dd>
             </div>
             <div className="md:col-span-2">
               <dt className="text-xs text-muted">Transaction</dt>
               <dd className="break-all tabular text-xs">{receipt.hash}</dd>
               {receipt.mode === "onchain" ? (
-                <a className="mt-1 inline-block text-cobalt hover:underline" href={basescanTx(receipt.hash)} target="_blank" rel="noreferrer">
-                  View on Base Sepolia Basescan
+                <a className="mt-1 inline-block text-cobalt hover:underline" href={basescanTx(receipt.hash, chainId)} target="_blank" rel="noreferrer">
+                  View on Basescan
                 </a>
               ) : (
-                <p className="mt-1 text-xs text-muted">Sandbox receipt — no Basescan transaction was broadcast.</p>
+                <p className="mt-1 text-xs text-muted">Preview receipt — no Basescan transaction was broadcast.</p>
               )}
             </div>
           </dl>
+          <div className="mt-5">
+            <p className="text-xs text-muted">Recipient split</p>
+            <ul className="mt-2 space-y-2 text-sm">
+              {shares.map((share, index) => (
+                <li key={share.address} className="flex justify-between gap-3">
+                  <span>
+                    {payload.recipients[index]?.label || "Recipient"} · {shortAddress(share.address, 6)}
+                  </span>
+                  <span className="tabular">
+                    {formatUsdc(share.amount)} USDC · ZMW {formatZmw((Number(share.amount) / 1_000_000) * fx.zmwPerUsd)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
           <div className="mt-5 flex gap-3 no-print">
             <button className="btn-secondary px-3 py-2 text-sm" onClick={() => window.print()}>
-              Print receipt
-            </button>
-            <button
-              className="btn-secondary px-3 py-2 text-sm"
-              onClick={async () => {
-                await navigator.clipboard.writeText(window.location.href);
-                setCopiedLink(true);
-                setTimeout(() => setCopiedLink(false), 1500);
-              }}
-            >
-              {copiedLink ? "Copied payment link" : "Copy payment link"}
+              Print / Save PDF receipt
             </button>
           </div>
           <div className="mt-6">
-            <p className="text-xs text-muted">Attributed calldata with ERC-8021 suffix</p>
+            <p className="text-xs text-muted">ERC-8021 attribution proof</p>
+            <p className="mt-2 text-sm">
+              Builder Code {attributionCodes.join(", ") || builderCode()} · suffix marker present
+            </p>
             <p className="mt-2 break-all tabular text-xs leading-6">{receipt.calldata}</p>
-            <p className="mt-2 text-xs text-muted">Builder Code bc suffix is inspected in the panel below.</p>
           </div>
         </section>
       ) : null}

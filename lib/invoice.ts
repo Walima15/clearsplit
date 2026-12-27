@@ -63,7 +63,7 @@ export function validateInvoiceDraft(input: {
   if (input.recipients.length === 0) return "Add at least one recipient.";
   if (input.recipients.length > MAX_RECIPIENTS) return `Cap recipients at ${MAX_RECIPIENTS}.`;
   for (const recipient of input.recipients) {
-    if (!isAddress(recipient.address)) return "Every recipient must be a valid Base address.";
+    if (!isAddress(recipient.address, { strict: false })) return "Every recipient must be a valid Base address.";
     if (!Number.isInteger(recipient.bps) || recipient.bps < 0) return "Each split must be a whole number of basis points.";
   }
   if (bpsSum(input.recipients) !== BPS_DENOMINATOR) return "Splits must total 100% (10,000 bps).";

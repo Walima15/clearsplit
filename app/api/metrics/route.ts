@@ -1,40 +1,56 @@
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import {
+  BASE_MAINNET_CHAIN_ID,
   BASE_SEPOLIA_CHAIN_ID,
-  BASE_SEPOLIA_USDC,
   BUILDER_CODE_REGISTRY,
   contractAddress,
+  isSupportedChainId,
+  networkName,
+  usdcAddress,
 } from "@/lib/chains";
 import { DEFAULT_BUILDER_CODE, builderCode, dataSuffix, isPlaceholderBuilderCode } from "@/lib/attribution";
-import { baseSepoliaRpc } from "@/lib/rpc";
+import { baseRpc } from "@/lib/rpc";
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+async function readNetwork(chainId: number) {
+  const [chainIdHex, blockHex, gasHex] = await Promise.all([
+    baseRpc<string>(chainId, "eth_chainId"),
+    baseRpc<string>(chainId, "eth_blockNumber"),
+    baseRpc<string>(chainId, "eth_gasPrice"),
+  ]);
+  const contract = contractAddress(chainId);
+  let contractCode: string | null = null;
+  if (contract) {
+    contractCode = await baseRpc<string>(chainId, "eth_getCode", [contract, "latest"]);
+  }
+  const registryCode = await baseRpc<string>(chainId, "eth_getCode", [BUILDER_CODE_REGISTRY, "latest"]);
+  return {
+    network: networkName(chainId),
+    chainId: Number.parseInt(chainIdHex, 16),
+    expectedChainId: chainId,
+    blockNumber: Number.parseInt(blockHex, 16),
+    gasPriceWei: BigInt(gasHex).toString(),
+    usdc: usdcAddress(chainId),
+    contract,
+    contractDeployed: Boolean(contractCode && contractCode !== "0x"),
+    registryHasCode: Boolean(registryCode && registryCode !== "0x"),
+  };
+}
+
+export async function GET(request: NextRequest) {
+  const requested = Number(request.nextUrl.searchParams.get("chainId") ?? BASE_SEPOLIA_CHAIN_ID);
+  const chainId = isSupportedChainId(requested) ? requested : BASE_SEPOLIA_CHAIN_ID;
+
   try {
-    const [chainIdHex, blockHex, gasHex] = await Promise.all([
-      baseSepoliaRpc<string>("eth_chainId"),
-      baseSepoliaRpc<string>("eth_blockNumber"),
-      baseSepoliaRpc<string>("eth_gasPrice"),
+    const [primary, sepolia, mainnet] = await Promise.all([
+      readNetwork(chainId),
+      readNetwork(BASE_SEPOLIA_CHAIN_ID),
+      readNetwork(BASE_MAINNET_CHAIN_ID).catch(() => null),
     ]);
 
-    const contract = contractAddress();
-    let contractCode: string | null = null;
-    if (contract) {
-      contractCode = await baseSepoliaRpc<string>("eth_getCode", [contract, "latest"]);
-    }
-
-    const registryCode = await baseSepoliaRpc<string>("eth_getCode", [BUILDER_CODE_REGISTRY, "latest"]);
-
     return NextResponse.json({
-      network: "Base Sepolia",
-      chainId: Number.parseInt(chainIdHex, 16),
-      expectedChainId: BASE_SEPOLIA_CHAIN_ID,
-      blockNumber: Number.parseInt(blockHex, 16),
-      gasPriceWei: BigInt(gasHex).toString(),
-      usdc: BASE_SEPOLIA_USDC,
-      contract,
-      contractDeployed: Boolean(contractCode && contractCode !== "0x"),
+      ...primary,
       builderCode: builderCode(),
       builderCodePlaceholder: isPlaceholderBuilderCode(),
       builderCodeRegistered: builderCode() === DEFAULT_BUILDER_CODE,
@@ -42,13 +58,13 @@ export async function GET() {
         "Onchain minting is currently paused by Base. Attribution tracks automatically via ERC-8021 calldata.",
       dataSuffix: dataSuffix(),
       registry: BUILDER_CODE_REGISTRY,
-      registryHasCode: Boolean(registryCode && registryCode !== "0x"),
+      networks: { sepolia, mainnet },
       fetchedAt: new Date().toISOString(),
     });
   } catch (error) {
     return NextResponse.json(
       {
-        error: error instanceof Error ? error.message : "Unable to read Base Sepolia",
+        error: error instanceof Error ? error.message : "Unable to read Base metrics",
       },
       { status: 502 },
     );

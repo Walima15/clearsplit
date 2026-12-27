@@ -1,37 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
 import { FALLBACK_FX, type FxQuote } from "@/lib/fx";
-import {
-  BASE_SEPOLIA_CHAIN_ID,
-  BASE_SEPOLIA_USDC,
-  X402_PRICE_UNITS,
-  x402PayTo,
-} from "@/lib/chains";
-import { baseSepoliaRpc } from "@/lib/rpc";
+import { BASE_SEPOLIA_CHAIN_ID } from "@/lib/chains";
+import { verifyUsdcPayment } from "@/lib/payment";
+import { baseRpc } from "@/lib/rpc";
 import {
   DEMO_HEADER,
   PAYMENT_TX_HEADER,
-  TRANSFER_TOPIC,
   encodePaymentRequired,
   isTxHash,
   paymentRequiredBody,
-  topicAddress,
 } from "@/lib/x402";
 
 export const dynamic = "force-dynamic";
-
-type ReceiptLog = {
-  address: string;
-  topics: string[];
-  data: string;
-};
-
-type Receipt = {
-  status: string;
-  blockNumber: string;
-  gasUsed: string;
-  effectiveGasPrice?: string;
-  logs: ReceiptLog[];
-};
 
 const usedPayments = new Set<string>();
 
@@ -75,11 +55,11 @@ async function loadFx(): Promise<FxQuote> {
   }
 }
 
-async function telemetry() {
+async function telemetry(chainId: number) {
   const [blockHex, gasHex, chainHex] = await Promise.all([
-    baseSepoliaRpc<string>("eth_blockNumber"),
-    baseSepoliaRpc<string>("eth_gasPrice"),
-    baseSepoliaRpc<string>("eth_chainId"),
+    baseRpc<string>(chainId, "eth_blockNumber"),
+    baseRpc<string>(chainId, "eth_gasPrice"),
+    baseRpc<string>(chainId, "eth_chainId"),
   ]);
   return {
     chainId: Number.parseInt(chainHex, 16),
@@ -105,47 +85,8 @@ function extractTxHash(request: NextRequest): string | null {
   }
 }
 
-async function verifyUsdcPayment(txHash: `0x${string}`) {
-  const receipt = await baseSepoliaRpc<Receipt | null>("eth_getTransactionReceipt", [txHash]);
-  if (!receipt) {
-    return { ok: false as const, error: "Transaction receipt not found on Base Sepolia." };
-  }
-  if (receipt.status !== "0x1") {
-    return { ok: false as const, error: "Transaction failed on Base Sepolia." };
-  }
-
-  const payTo = x402PayTo().toLowerCase();
-  const usdc = BASE_SEPOLIA_USDC.toLowerCase();
-  let paid = 0n;
-  for (const log of receipt.logs) {
-    if (log.address.toLowerCase() !== usdc) continue;
-    if ((log.topics[0] ?? "").toLowerCase() !== TRANSFER_TOPIC) continue;
-    if (log.topics.length < 3) continue;
-    if (topicAddress(log.topics[2]) !== payTo) continue;
-    paid += BigInt(log.data);
-  }
-
-  if (paid < X402_PRICE_UNITS) {
-    return {
-      ok: false as const,
-      error: `Expected at least ${X402_PRICE_UNITS.toString()} USDC units to ${x402PayTo()}.`,
-    };
-  }
-
-  return {
-    ok: true as const,
-    paid: paid.toString(),
-    blockNumber: Number.parseInt(receipt.blockNumber, 16),
-    gasUsed: BigInt(receipt.gasUsed).toString(),
-    effectiveGasPrice: receipt.effectiveGasPrice ? BigInt(receipt.effectiveGasPrice).toString() : null,
-  };
-}
-
-async function paidResponse(
-  request: NextRequest,
-  settlement: Record<string, unknown>,
-) {
-  const [fx, chain] = await Promise.all([loadFx(), telemetry().catch(() => null)]);
+async function paidResponse(settlement: Record<string, unknown>, chainId: number) {
+  const [fx, chain] = await Promise.all([loadFx(), telemetry(chainId).catch(() => null)]);
   const body = {
     ok: true,
     product: "ClearSplit FX Insight",
@@ -153,7 +94,7 @@ async function paidResponse(
     fx,
     zmwPerUsdc: fx.zmwPerUsd,
     settlement,
-    baseSepolia: chain,
+    network: chain,
     generatedAt: new Date().toISOString(),
   };
   const settlementHeader = Buffer.from(JSON.stringify(settlement), "utf8").toString("base64");
@@ -169,12 +110,15 @@ async function paidResponse(
 export async function GET(request: NextRequest) {
   const demo = request.headers.get(DEMO_HEADER)?.trim().toLowerCase();
   if (demo === "sandbox") {
-    return paidResponse(request, {
-      success: true,
-      demo: true,
-      network: `eip155:${BASE_SEPOLIA_CHAIN_ID}`,
-      note: "Sandbox settlement. No USDC moved. Use a real Base Sepolia transfer for live verification.",
-    });
+    return paidResponse(
+      {
+        success: true,
+        demo: true,
+        network: `eip155:${BASE_SEPOLIA_CHAIN_ID}`,
+        note: "Sandbox settlement. No USDC moved. Use a real Base or Base Sepolia transfer for live verification.",
+      },
+      BASE_SEPOLIA_CHAIN_ID,
+    );
   }
 
   const txHash = extractTxHash(request);
@@ -196,22 +140,20 @@ export async function GET(request: NextRequest) {
       return unpaid(request, verified.error);
     }
     usedPayments.add(normalized);
-    return paidResponse(request, {
-      success: true,
-      demo: false,
-      transaction: txHash,
-      network: `eip155:${BASE_SEPOLIA_CHAIN_ID}`,
-      payerAsset: BASE_SEPOLIA_USDC,
-      payTo: x402PayTo(),
-      amountUnits: verified.paid,
-      blockNumber: verified.blockNumber,
-      gasUsed: verified.gasUsed,
-      effectiveGasPrice: verified.effectiveGasPrice,
-    });
-  } catch (error) {
-    return unpaid(
-      request,
-      error instanceof Error ? error.message : "Unable to verify payment on Base Sepolia.",
+    return paidResponse(
+      {
+        success: true,
+        demo: false,
+        transaction: txHash,
+        network: `eip155:${verified.chainId}`,
+        amountUnits: verified.paid,
+        blockNumber: verified.blockNumber,
+        gasUsed: verified.gasUsed,
+        effectiveGasPrice: verified.effectiveGasPrice,
+      },
+      verified.chainId,
     );
+  } catch (error) {
+    return unpaid(request, error instanceof Error ? error.message : "Unable to verify payment on Base.");
   }
 }

@@ -1,11 +1,13 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { AttributionInspector } from "@/components/AttributionInspector";
+import { useAppState } from "@/components/AppState";
 import {
-  BASE_SEPOLIA_USDC,
   BUILDER_CODE_REGISTRY,
   basescanAddress,
-  contractAddress,
+  networkName,
+  usdcAddress,
 } from "@/lib/chains";
 import { builderCode, dataSuffix, isPlaceholderBuilderCode, isRegisteredDashboardCode } from "@/lib/attribution";
 
@@ -20,47 +22,49 @@ type Metrics = {
   dataSuffix: string;
   registryHasCode: boolean;
   fetchedAt: string;
+  networks?: {
+    sepolia?: { blockNumber: number; chainId: number };
+    mainnet?: { blockNumber: number; chainId: number } | null;
+  };
   error?: string;
 };
 
 const CHECKLIST = [
   "ClearSplitBase.sol compiled and Foundry tests passing",
-  "Base Sepolia deploy script targets chain 84532 and USDC 0x036C…CF7e",
-  "Base Mainnet script present and unused",
-  "NEXT_PUBLIC_CLEARSPLIT_CONTRACT kept configurable",
-  "ERC-8021 dataSuffix attached to writes and ERC-5792 sendCalls",
-  "x402 /api/x402/fx-insight returns 402 unpaid and 200 after proof",
+  "Base Sepolia and Base Mainnet deploy scripts are present",
+  "Contract addresses stay configurable per network",
+  "ERC-8021 dataSuffix attached to writes and ERC-5792 sendCalls on both networks",
+  "x402 /api/x402/fx-insight and /api/x402/split-verify return 402 unpaid and 200 after proof",
   "ZMW quoting uses the free open.er-api.com endpoint with fallback",
-  "Sandbox mode lets reviewers finish the flow without a wallet",
+  "Preview / Test Mode lets reviewers finish the flow without a wallet",
 ];
 
 export function GrantsDashboard() {
+  const { chainId, liveContract } = useAppState();
   const [metrics, setMetrics] = useState<Metrics | null>(null);
-  const contract = contractAddress();
   const placeholder = isPlaceholderBuilderCode();
   const registered = isRegisteredDashboardCode();
 
   useEffect(() => {
-    fetch("/api/metrics", { cache: "no-store" })
+    fetch(`/api/metrics?chainId=${chainId}`, { cache: "no-store" })
       .then((response) => response.json())
       .then(setMetrics)
-      .catch(() => setMetrics({ error: "Unable to load Base Sepolia metrics" } as Metrics));
-  }, []);
+      .catch(() => setMetrics({ error: "Unable to load Base metrics" } as Metrics));
+  }, [chainId]);
 
   return (
     <div className="space-y-6">
       <section className="card p-5 sm:p-7">
-        <p className="text-xs font-semibold uppercase tracking-[0.14em] text-muted">Grant Readiness & Analytics</p>
-        <h1 className="mt-2 text-3xl font-semibold tracking-tight">Base Builder Grants Season 3 checklist</h1>
+        <p className="text-xs font-semibold uppercase tracking-[0.14em] text-muted">Live onchain metrics</p>
+        <h1 className="mt-2 text-3xl font-semibold tracking-tight">Base Builder readiness</h1>
         <p className="mt-3 max-w-3xl text-sm leading-6 text-muted">
-          ClearSplit is prepared for Base Sepolia review: non-custodial USDC settlement, Builder Code attribution,
-          and a working x402 paywall. Mainnet deployment is intentionally out of scope for this build.
+          Live {networkName(chainId)} telemetry, Builder Code {builderCode()}, and the grant-readiness checklist.
         </p>
       </section>
 
       <div className="grid gap-4 md:grid-cols-3">
-        <Metric label="Base Sepolia block" value={metrics?.blockNumber ? metrics.blockNumber.toLocaleString("en-US") : "—"} />
-        <Metric label="Chain ID" value={metrics?.chainId ? String(metrics.chainId) : "84532"} />
+        <Metric label={`${networkName(chainId)} block`} value={metrics?.blockNumber ? metrics.blockNumber.toLocaleString("en-US") : "—"} />
+        <Metric label="Chain ID" value={metrics?.chainId ? String(metrics.chainId) : String(chainId)} />
         <Metric
           label="Gas price"
           value={metrics?.gasPriceWei ? `${(Number(metrics.gasPriceWei) / 1e9).toFixed(3)} gwei` : "—"}
@@ -105,9 +109,25 @@ export function GrantsDashboard() {
       <section className="card p-5 sm:p-7">
         <h2 className="text-lg font-semibold">Contract verification</h2>
         <ul className="mt-4 space-y-2 text-sm">
-          <li>USDC: <a className="text-cobalt hover:underline" href={basescanAddress(BASE_SEPOLIA_USDC)} target="_blank" rel="noreferrer">{BASE_SEPOLIA_USDC}</a></li>
-          <li>ClearSplit contract: {contract ? <a className="text-cobalt hover:underline" href={basescanAddress(contract)} target="_blank" rel="noreferrer">{contract}</a> : "Unset — sandbox mode"}</li>
-          <li>Deployed bytecode: {metrics?.contractDeployed ? "Detected on Base Sepolia" : "Not configured or not yet deployed"}</li>
+          <li>
+            USDC:{" "}
+            <a className="text-cobalt hover:underline" href={basescanAddress(usdcAddress(chainId), chainId)} target="_blank" rel="noreferrer">
+              {usdcAddress(chainId)}
+            </a>
+          </li>
+          <li>
+            ClearSplit contract:{" "}
+            {liveContract ? (
+              <a className="text-cobalt hover:underline" href={basescanAddress(liveContract, chainId)} target="_blank" rel="noreferrer">
+                {liveContract}
+              </a>
+            ) : (
+              "Unset — Preview / Test Mode"
+            )}
+          </li>
+          <li>Deployed bytecode: {metrics?.contractDeployed ? `Detected on ${networkName(chainId)}` : "Not configured or not yet deployed"}</li>
+          <li>Base Sepolia block: {metrics?.networks?.sepolia?.blockNumber?.toLocaleString("en-US") ?? "—"}</li>
+          <li>Base Mainnet block: {metrics?.networks?.mainnet?.blockNumber?.toLocaleString("en-US") ?? "—"}</li>
         </ul>
         <ol className="mt-5 list-decimal space-y-2 pl-5 text-sm text-muted">
           {CHECKLIST.map((item) => (
@@ -122,17 +142,19 @@ export function GrantsDashboard() {
           <li>
             <a className="text-cobalt hover:underline" href="https://portal.cdp.coinbase.com/products/faucet" target="_blank" rel="noreferrer">
               portal.cdp.coinbase.com/products/faucet
-            </a>
-            {" "}— Base Sepolia ETH and USDC
+            </a>{" "}
+            — Base Sepolia ETH and USDC
           </li>
           <li>
             <a className="text-cobalt hover:underline" href="https://faucet.circle.com/" target="_blank" rel="noreferrer">
               Circle USDC faucet
-            </a>
-            {" "}— public Base Sepolia USDC
+            </a>{" "}
+            — public Base Sepolia USDC
           </li>
         </ul>
       </section>
+
+      <AttributionInspector />
     </div>
   );
 }
