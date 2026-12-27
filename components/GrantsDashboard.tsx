@@ -7,7 +7,7 @@ import {
   basescanAddress,
   contractAddress,
 } from "@/lib/chains";
-import { builderCode, dataSuffix, isPlaceholderBuilderCode } from "@/lib/attribution";
+import { builderCode, dataSuffix, isPlaceholderBuilderCode, isRegisteredDashboardCode } from "@/lib/attribution";
 
 type Metrics = {
   chainId: number;
@@ -38,6 +38,7 @@ export function GrantsDashboard() {
   const [metrics, setMetrics] = useState<Metrics | null>(null);
   const contract = contractAddress();
   const placeholder = isPlaceholderBuilderCode();
+  const registered = isRegisteredDashboardCode();
 
   useEffect(() => {
     fetch("/api/metrics", { cache: "no-store" })
@@ -75,7 +76,13 @@ export function GrantsDashboard() {
           </div>
           <div>
             <dt className="text-xs text-muted">Status</dt>
-            <dd>{placeholder ? "Placeholder — swap in your base.dev code before Mainnet" : "Live Builder Code configured"}</dd>
+            <dd>
+              {placeholder
+                ? "Placeholder — swap in your base.dev code before Mainnet"
+                : registered
+                  ? "Live registered Base Dashboard Builder Code"
+                  : "Live Builder Code configured"}
+            </dd>
           </div>
           <div className="md:col-span-2">
             <dt className="text-xs text-muted">dataSuffix</dt>
@@ -88,7 +95,7 @@ export function GrantsDashboard() {
                 {BUILDER_CODE_REGISTRY}
               </a>
               <span className="mt-1 block text-xs text-muted">
-                {metrics?.registryHasCode ? "Registry bytecode is visible on Base Sepolia RPC for the same address format." : "Registry check uses the canonical Base address."}
+                Onchain minting is currently paused by Base. Attribution tracks automatically via ERC-8021 calldata.
               </span>
             </dd>
           </div>

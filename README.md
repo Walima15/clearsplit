@@ -32,7 +32,7 @@ Copy `.env.example` to `.env.local` for local development. Do not commit `.env` 
 | Variable | Purpose |
 | --- | --- |
 | `NEXT_PUBLIC_CLEARSPLIT_CONTRACT` | Deployed ClearSplitBase address. Leave empty to keep sandbox review enabled. |
-| `NEXT_PUBLIC_BASE_BUILDER_CODE` | Base Builder Code. Defaults to `bc_placeholder`. |
+| `NEXT_PUBLIC_BASE_BUILDER_CODE` | Base Builder Code. Defaults to the registered code `bc_eubsnhu1`. |
 | `NEXT_PUBLIC_X402_PAY_TO` | Base Sepolia address that receives the x402 USDC payment. |
 
 ## Contract tests
@@ -48,13 +48,14 @@ The tests cover invoice creation and payment, direct split-pay, remainder dust, 
 
 ## ERC-8021 Builder Codes
 
-1. Register a project in Base Dashboard and copy the Builder Code from Settings → Project Settings → Builder Code.
-2. Set `NEXT_PUBLIC_BASE_BUILDER_CODE` to that `bc_...` value. Until then the app uses `bc_placeholder` and labels it as a placeholder.
-3. ClearSplit builds the ERC-8021 suffix with `Attribution.toDataSuffix({ codes: [builderCode] })` from `ox/erc8021`.
-4. Every wagmi write passes that suffix as `dataSuffix`. ERC-5792 `wallet_sendCalls` batches pass it as `capabilities.dataSuffix` for Coinbase Smart Wallet and the Base App.
-5. The in-app inspector shows the active code, the live suffix hex, and the Base Registry reference `0x000000BC7E6457e610fe52Dcc0ca5b3ce59C8E80`.
+ClearSplit is registered on Base Dashboard with Builder Code `bc_eubsnhu1`. The app treats that code as a live registered Base Dashboard Builder Code. `NEXT_PUBLIC_BASE_BUILDER_CODE` can override it.
 
-The suffix ends with the 16-byte ERC-8021 marker `0x80218021802180218021802180218021`. Attribution is read from transaction calldata. Registry minting may be paused, so a missing onchain registration does not mean attribution failed.
+1. The default Builder Code is `bc_eubsnhu1`.
+2. ClearSplit builds the ERC-8021 suffix with `Attribution.toDataSuffix({ codes: [builderCode] })` from `ox/erc8021`. For `bc_eubsnhu1` the suffix is `0x62635f657562736e6875310b0080218021802180218021802180218021`.
+3. Every wagmi write passes that suffix as `dataSuffix`. ERC-5792 `wallet_sendCalls` batches pass it as `capabilities.dataSuffix` for Coinbase Smart Wallet and the Base App.
+4. The in-app inspector and `/grants` show `bc_eubsnhu1`, the live suffix hex, and the Base Registry reference `0x000000BC7E6457e610fe52Dcc0ca5b3ce59C8E80`.
+
+The suffix ends with the 16-byte ERC-8021 marker `0x80218021802180218021802180218021`. Onchain minting is currently paused by Base. Attribution tracks automatically via ERC-8021 calldata, so a paused registry mint does not stop ClearSplit activity from being credited.
 
 ## Deployment
 

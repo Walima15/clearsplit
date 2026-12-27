@@ -5,7 +5,7 @@ import {
   BUILDER_CODE_REGISTRY,
   contractAddress,
 } from "@/lib/chains";
-import { builderCode, dataSuffix, isPlaceholderBuilderCode } from "@/lib/attribution";
+import { DEFAULT_BUILDER_CODE, builderCode, dataSuffix, isPlaceholderBuilderCode } from "@/lib/attribution";
 import { baseSepoliaRpc } from "@/lib/rpc";
 
 export const dynamic = "force-dynamic";
@@ -37,6 +37,9 @@ export async function GET() {
       contractDeployed: Boolean(contractCode && contractCode !== "0x"),
       builderCode: builderCode(),
       builderCodePlaceholder: isPlaceholderBuilderCode(),
+      builderCodeRegistered: builderCode() === DEFAULT_BUILDER_CODE,
+      attributionNote:
+        "Onchain minting is currently paused by Base. Attribution tracks automatically via ERC-8021 calldata.",
       dataSuffix: dataSuffix(),
       registry: BUILDER_CODE_REGISTRY,
       registryHasCode: Boolean(registryCode && registryCode !== "0x"),

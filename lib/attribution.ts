@@ -1,16 +1,21 @@
 import { Attribution } from "ox/erc8021";
 import type { Hex } from "viem";
 
+export const DEFAULT_BUILDER_CODE = "bc_eubsnhu1";
 export const PLACEHOLDER_BUILDER_CODE = "bc_placeholder";
 export const ERC8021_MARKER = "80218021802180218021802180218021";
 
 export function builderCode(): string {
   const value = process.env.NEXT_PUBLIC_BASE_BUILDER_CODE?.trim();
-  return value && value.length > 0 ? value : PLACEHOLDER_BUILDER_CODE;
+  return value && value.length > 0 ? value : DEFAULT_BUILDER_CODE;
 }
 
 export function isPlaceholderBuilderCode(code = builderCode()): boolean {
   return code === PLACEHOLDER_BUILDER_CODE || !/^bc_[a-z0-9_]{1,32}$/.test(code);
+}
+
+export function isRegisteredDashboardCode(code = builderCode()): boolean {
+  return code === DEFAULT_BUILDER_CODE && !isPlaceholderBuilderCode(code);
 }
 
 /** Schema 0 ERC-8021 suffix: codes ASCII + codesLength + schemaId 0x00 + 16-byte 8021 marker. */

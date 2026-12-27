@@ -7,6 +7,7 @@ import {
   dataSuffix,
   decodeSchema0Codes,
   isPlaceholderBuilderCode,
+  isRegisteredDashboardCode,
   suffixEndsWithMarker,
 } from "@/lib/attribution";
 
@@ -14,6 +15,7 @@ export function AttributionInspector({ calldata }: { calldata?: string }) {
   const code = builderCode();
   const suffix = dataSuffix();
   const placeholder = isPlaceholderBuilderCode(code);
+  const registered = isRegisteredDashboardCode(code);
   const decoded = useMemo(() => decodeSchema0Codes(suffix), [suffix]);
   const [copied, setCopied] = useState(false);
 
@@ -36,7 +38,7 @@ export function AttributionInspector({ calldata }: { calldata?: string }) {
           </span>
         ) : (
           <span className="rounded-full bg-[#e7f6ee] px-3 py-1 text-xs font-semibold text-success">
-            Live Builder Code
+            {registered ? "Live registered Base Dashboard Builder Code" : "Live Builder Code"}
           </span>
         )}
       </div>
@@ -64,7 +66,7 @@ export function AttributionInspector({ calldata }: { calldata?: string }) {
               {BUILDER_CODE_REGISTRY}
             </a>
             <span className="mt-1 block text-xs text-muted">
-              Call isRegistered on Base Mainnet. Attribution is read from calldata even if minting is paused.
+              Onchain minting is currently paused by Base. Attribution tracks automatically via ERC-8021 calldata.
             </span>
           </dd>
         </div>
