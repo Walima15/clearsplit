@@ -24,3 +24,6 @@ node_modules/
 .next/
 next-env.d.ts
 *.tsbuildinfo
+
+# Foundry sample CI is unused in this self-contained repo
+.github/
